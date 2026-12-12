@@ -143,16 +143,16 @@ class lexicographic_comparator {
    * @param column_order Per-column sort order, or an empty span for all ascending
    * @param null_precedence Per-column null order, or an empty span for all nulls before
    * @param stream Stream used for initialization and comparisons
+   * @param mr Device memory resource for the device view and the device policy copies
    */
   lexicographic_comparator(table_view const& table,
                            host_span<order const> column_order         = {},
                            host_span<null_order const> null_precedence = {},
-                           cuda::stream_ref stream                     = cudf::get_default_stream())
-    : _table{table_device_view::create(table, stream)},
-      _column_order{cudf::detail::make_device_buffer_async(
-        column_order, stream, cudf::get_current_device_resource_ref())},
-      _null_precedence{cudf::detail::make_device_buffer_async(
-        null_precedence, stream, cudf::get_current_device_resource_ref())}
+                           cuda::stream_ref stream                     = cudf::get_default_stream(),
+                           rmm::device_async_resource_ref mr = cudf::get_current_device_resource_ref())
+    : _table{table_device_view::create(table, stream, mr)},
+      _column_order{cudf::detail::make_device_buffer_async(column_order, stream, mr)},
+      _null_precedence{cudf::detail::make_device_buffer_async(null_precedence, stream, mr)}
   {
     if (not column_order.empty() or not null_precedence.empty()) {
       // Finish copying the host policies before the caller can release them.
