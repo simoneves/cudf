@@ -652,6 +652,10 @@ void decode_page_headers_impl(pass_intermediate_data& pass,
                                                            mr)
                                  .second;
   auto const num_page_counts = page_counts_end - page_counts.begin();
+  // The exclusive scan includes one terminal item for the final offset.
+  // reduce_by_key writes the group counts only; initialize that extra input.
+  CUDF_CUDA_TRY(
+    cudaMemsetAsync(page_counts.data() + num_page_counts, 0, sizeof(size_type), stream.get()));
   pass.page_offsets =
     cuda::device_buffer<size_type>(stream, temp_mr, num_page_counts + 1, cuda::no_init);
   thrust::exclusive_scan(rmm::exec_policy_nosync(stream, temp_mr),
