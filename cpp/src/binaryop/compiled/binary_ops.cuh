@@ -86,6 +86,49 @@ struct typed_casted_writer {
   }
 };
 
+/**
+ * @brief Whether `BinaryOperator` receives its operands' validity and uses an operand's value only
+ * where that operand is valid
+ */
+template <typename BinaryOperator>
+CUDF_HOST_DEVICE constexpr bool is_null_aware_op()
+{
+  return cuda::std::is_same_v<BinaryOperator, ops::NullEquals> or
+         cuda::std::is_same_v<BinaryOperator, ops::NullNotEquals> or
+         cuda::std::is_same_v<BinaryOperator, ops::NullLogicalAnd> or
+         cuda::std::is_same_v<BinaryOperator, ops::NullLogicalOr> or
+         cuda::std::is_same_v<BinaryOperator, ops::NullMax> or
+         cuda::std::is_same_v<BinaryOperator, ops::NullMin>;
+}
+
+/**
+ * @brief Row `row` of `col` as `Element`, or `Element{}` for a null-aware operator's invalid row,
+ * whose payload is unspecified and not loaded
+ */
+template <typename BinaryOperator, typename Element>
+__forceinline__ __device__ Element operand_element(column_device_view const& col, size_type row)
+{
+  if constexpr (is_null_aware_op<BinaryOperator>()) {
+    if (!col.is_valid(row)) { return Element{}; }
+  }
+  return col.element<Element>(row);
+}
+
+/**
+ * @brief Row `i` of `col` (row 0 of a scalar) cast to `CastType`, or `CastType{}` for a null-aware
+ * operator's invalid row, whose payload is unspecified and not loaded
+ */
+template <typename BinaryOperator, typename CastType>
+__forceinline__ __device__ CastType casted_operand(column_device_view const& col,
+                                                   size_type i,
+                                                   bool is_scalar)
+{
+  if constexpr (is_null_aware_op<BinaryOperator>()) {
+    if (!col.is_valid(is_scalar ? 0 : i)) { return CastType{}; }
+  }
+  return type_dispatcher(col.type(), type_casted_accessor<CastType>{}, i, col, is_scalar);
+}
+
 // Functors to launch only defined operations.
 
 /**
@@ -109,10 +152,8 @@ struct ops_wrapper {
       if constexpr (cuda::std::is_same_v<BinaryOperator, ops::LogicalAnd>) {
         if (!out.is_valid(i)) return;
       }
-      TypeCommon x =
-        type_dispatcher(lhs.type(), type_casted_accessor<TypeCommon>{}, i, lhs, is_lhs_scalar);
-      TypeCommon y =
-        type_dispatcher(rhs.type(), type_casted_accessor<TypeCommon>{}, i, rhs, is_rhs_scalar);
+      TypeCommon x = casted_operand<BinaryOperator, TypeCommon>(lhs, i, is_lhs_scalar);
+      TypeCommon y = casted_operand<BinaryOperator, TypeCommon>(rhs, i, is_rhs_scalar);
       if constexpr (cuda::std::is_same_v<BinaryOperator, ops::TrueDiv> and
                     cuda::std::is_same_v<TypeCommon, float>) {
         // TrueDiv divides in double. When the result is stored as float anyway, a float division
@@ -174,8 +215,8 @@ struct ops2_wrapper {
       if constexpr (cuda::std::is_same_v<BinaryOperator, ops::LogicalAnd>) {
         if (!out.is_valid(i)) return;
       }
-      TypeLhs x   = lhs.element<TypeLhs>(is_lhs_scalar ? 0 : i);
-      TypeRhs y   = rhs.element<TypeRhs>(is_rhs_scalar ? 0 : i);
+      TypeLhs x   = operand_element<BinaryOperator, TypeLhs>(lhs, is_lhs_scalar ? 0 : i);
+      TypeRhs y   = operand_element<BinaryOperator, TypeRhs>(rhs, is_rhs_scalar ? 0 : i);
       auto result = [&]() {
         if constexpr (cuda::std::is_same_v<BinaryOperator, ops::NullEquals> or
                       cuda::std::is_same_v<BinaryOperator, ops::NullNotEquals> or
