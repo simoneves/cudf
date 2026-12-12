@@ -38,6 +38,19 @@ size_type concatenate_masks(device_span<column_device_view const> d_views,
                             cuda::stream_ref stream);
 
 /**
+ * @copydoc concatenate_masks(device_span<column_device_view const>, device_span<size_t const>,
+ * bitmask_type*, size_type, cuda::stream_ref)
+ *
+ * @param temp_mr Resource for the valid-count scratch
+ */
+size_type concatenate_masks_with_resource(device_span<column_device_view const> d_views,
+                                          device_span<size_t const> d_offsets,
+                                          bitmask_type* dest_mask,
+                                          size_type output_size,
+                                          cuda::stream_ref stream,
+                                          rmm::device_async_resource_ref temp_mr);
+
+/**
  * @brief Concatenates `views[i]`'s bitmask from the bits
  * `[views[i].offset(), views[i].offset() + views[i].size())` for all elements
  * views[i] in views into a destination bitmask pointer.
@@ -50,6 +63,16 @@ size_type concatenate_masks(device_span<column_device_view const> d_views,
 size_type concatenate_masks(host_span<column_view const> views,
                             bitmask_type* dest_mask,
                             cuda::stream_ref stream);
+
+/**
+ * @copydoc concatenate_masks(host_span<column_view const>, bitmask_type*, cuda::stream_ref)
+ *
+ * @param temp_mr Resource for the device views, offsets and valid-count scratch
+ */
+size_type concatenate_masks_with_resource(host_span<column_view const> views,
+                                          bitmask_type* dest_mask,
+                                          cuda::stream_ref stream,
+                                          rmm::device_async_resource_ref temp_mr);
 
 /**
  * @copydoc cudf::concatenate_masks(std::span<column_view const>, cudf::memory_resources)
