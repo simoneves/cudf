@@ -18,6 +18,7 @@
 #include <cudf/detail/aggregation/aggregation.hpp>
 #include <cudf/detail/aggregation/result_cache.hpp>
 #include <cudf/detail/copy.hpp>
+#include <cudf/detail/gather.cuh>
 #include <cudf/detail/nvtx/ranges.hpp>
 #include <cudf/detail/utilities/buffer_factories.hpp>
 #include <cudf/dictionary/dictionary_column_view.hpp>
@@ -62,6 +63,8 @@ constexpr bool is_m2_supported()
 }
 
 struct m2_functor {
+  rmm::device_async_resource_ref temp_mr;
+
   template <typename Source, typename... Args>
   void operator()(Args&&...)  //
     requires(!is_m2_supported<Source>())
@@ -77,7 +80,7 @@ struct m2_functor {
                 size_type size,
                 cuda::stream_ref stream) const noexcept
   {
-    thrust::tabulate(rmm::exec_policy_nosync(stream, cudf::get_current_device_resource_ref()),
+    thrust::tabulate(rmm::exec_policy_nosync(stream, temp_mr),
                      target,
                      target + size,
                      [sum_sqr, sum, count] __device__(size_type const idx) {
@@ -126,8 +129,14 @@ std::unique_ptr<column> compute_raw_m2(data_type source_type,
                                     sum.size(),
                                     mask_state::UNALLOCATED,
                                     stream,
-                                    mr);
-  type_dispatcher(source_type, m2_functor{}, output->mutable_view(), sum_sqr, sum, count, stream);
+                                    mr.get_output_mr());
+  type_dispatcher(source_type,
+                  m2_functor{mr.get_temporary_mr()},
+                  output->mutable_view(),
+                  sum_sqr,
+                  sum,
+                  count,
+                  stream);
   return output;
 }
 
@@ -474,8 +483,11 @@ std::unique_ptr<table> streaming_groupby::impl::gather_agg_results(cuda::stream_
   }
   if (_agg_results->num_columns() == 0) { return std::make_unique<table>(); }
   if (_partials_per_group == 1 || size == 0) {
-    auto const sliced = cudf::detail::slice(_agg_results->view(), {0, size}, stream).front();
-    return std::make_unique<table>(sliced, stream, mr.get_output_mr());
+    // An identity gather extracts the dense prefix. `slice` would count nulls with scratch from
+    // the process-current resource.
+    auto const begin = cuda::counting_iterator<size_type>{0};
+    return cudf::detail::gather(
+      _agg_results->view(), begin, begin + size, out_of_bounds_policy::DONT_CHECK, stream, mr);
   }
 
   auto result = make_aggregate_results(size, 0, _agg_kinds.size(), stream, mr);
@@ -499,11 +511,20 @@ std::unique_ptr<table> streaming_groupby::impl::gather_agg_results(cuda::stream_
 std::unique_ptr<table> streaming_groupby::impl::gather_distinct_keys(
   cuda::stream_ref stream, cudf::memory_resources mr) const
 {
+  // Identity gathers copy through the explicit-resource gather path, which routes nested and
+  // validity temporaries independently from the returned storage.
+  auto const begin = cuda::counting_iterator<size_type>{0};
   if (_compacted_batches.empty()) {
-    return std::make_unique<table>(_empty_key_schema->view(), stream, mr);
+    return cudf::detail::gather(
+      _empty_key_schema->view(), begin, begin, out_of_bounds_policy::DONT_CHECK, stream, mr);
   }
   if (_compacted_batches.size() == 1) {
-    return std::make_unique<table>(_compacted_batches[0]->view(), stream, mr);
+    return cudf::detail::gather(_compacted_batches[0]->view(),
+                                begin,
+                                begin + _compacted_batches[0]->num_rows(),
+                                out_of_bounds_policy::DONT_CHECK,
+                                stream,
+                                mr);
   }
   std::vector<table_view> distinct_keys(_compacted_batches.size());
   std::transform(_compacted_batches.begin(),
@@ -540,7 +561,12 @@ streaming_groupby::impl::finalize_gathered(std::unique_ptr<table> keys,
   // The stored aggregation objects already match the physical result order. Re-extracting
   // them here can reorder results or duplicate intermediates shared with explicit requests.
   cudf::detail::result_cache cache(_agg_kinds.size());
-  detail::hash::finalize_output(table_view{cache_keys}, _agg_objects, agg_gathered, &cache, stream);
+  detail::hash::finalize_output(table_view{cache_keys},
+                                _agg_objects,
+                                agg_gathered,
+                                &cache,
+                                stream,
+                                mr.get_temporary_mr());
 
   // Preserve the user's request order while sharing cached simple and compound results.
   std::vector<aggregation_request> user_requests;
@@ -568,7 +594,7 @@ streaming_groupby::impl::finalize_gathered(std::unique_ptr<table> keys,
                            cache.get_result(ar.values, *make_sum_aggregation()),
                            cache.get_result(ar.values, *make_count_aggregation()),
                            stream,
-                           mr.get_output_mr()));
+                           mr));
         }
       }
       cudf::detail::aggregation_dispatcher(agg.kind, finalizer, agg);
@@ -578,8 +604,7 @@ streaming_groupby::impl::finalize_gathered(std::unique_ptr<table> keys,
 
   return {
     std::move(keys),
-    detail::extract_results(
-      std::span<aggregation_request const>{user_requests}, cache, stream, mr.get_output_mr())};
+    detail::extract_results(std::span<aggregation_request const>{user_requests}, cache, stream, mr)};
 }
 
 std::pair<std::unique_ptr<table>, std::vector<aggregation_result>>
@@ -590,7 +615,7 @@ streaming_groupby::impl::do_finalize(cuda::stream_ref stream, cudf::memory_resou
   _aggregate_done.wait(stream);
   try {
     auto result = finalize_gathered(
-      gather_distinct_keys(stream, mr.get_output_mr()), gather_agg_results(stream, mr), stream, mr);
+      gather_distinct_keys(stream, mr), gather_agg_results(stream, mr), stream, mr);
     record_result_read(stream);
     return result;
   } catch (...) {
@@ -603,7 +628,7 @@ streaming_groupby::impl::do_finalize(cuda::stream_ref stream, cudf::memory_resou
 std::pair<std::unique_ptr<table>, std::vector<aggregation_result>>
 streaming_groupby::impl::do_finalize_and_release(cuda::stream_ref stream, cudf::memory_resources mr)
 {
-  auto keys = gather_distinct_keys(stream, mr.get_output_mr());
+  auto keys = gather_distinct_keys(stream, mr);
   _compacted_batches.clear();
   _empty_key_schema.reset();
 
