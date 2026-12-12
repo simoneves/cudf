@@ -62,7 +62,7 @@ void streaming_groupby::impl::do_aggregate(table_view const& data, cuda::stream_
                             {targets.data(), targets.size()},
                             _agg_results->mutable_view(),
                             stream,
-                            cudf::get_current_device_resource_ref());
+                            cudf::memory_resources{resource(), resource()});
     record_aggregate_completion(stream);
   } catch (...) {
     if (insertion_started) { _invalidated = true; }

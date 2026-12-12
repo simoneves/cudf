@@ -30,7 +30,7 @@ cuda::device_buffer<size_type> streaming_groupby::impl::probe_and_insert_impl(
   table_view const& batch_keys, bool use_partials, cuda::stream_ref stream)
 {
   auto const batch_size = batch_keys.num_rows();
-  auto const temp_mr    = cudf::get_current_device_resource_ref();
+  auto const temp_mr    = resource();
   auto const has_null   = cudf::nullate::DYNAMIC{_has_nullable_keys};
 
   // Preprocess batch for row operators.
@@ -43,7 +43,7 @@ cuda::device_buffer<size_type> streaming_groupby::impl::probe_and_insert_impl(
     skip_rows_with_nulls
       ? detail::compute_row_bitmask(batch_keys, stream, cudf::get_current_device_resource_ref())
       : std::pair<cuda::device_buffer<cudf::bitmask_type>, bitmask_type const*>{
-          cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream), nullptr};
+          cudf::create_null_mask(0, cudf::mask_state::UNALLOCATED, stream, temp_mr), nullptr};
 
   // Slots are stored in target_indices until dense IDs have been assigned. Only
   // the representative row list needs separate batch-sized scratch.

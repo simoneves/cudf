@@ -294,6 +294,11 @@ struct streaming_groupby::impl {
 
   std::unique_ptr<cuda::device_buffer<size_type>> _key_set;
 
+  /// The construction resource, which also serves the temporaries of aggregate() and merge().
+  [[nodiscard]] rmm::device_async_resource_ref resource()
+  {
+    return rmm::device_async_resource_ref{_mr};
+  }
   [[nodiscard]] size_type num_keys() const { return static_cast<size_type>(_key_indices.size()); }
   void ensure_not_invalidated() const
   {

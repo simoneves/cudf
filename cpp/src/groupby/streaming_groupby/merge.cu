@@ -59,7 +59,7 @@ void streaming_groupby::impl::do_merge(impl const& other, cuda::stream_ref strea
                "Cannot merge streaming_groupby objects with different null handling policies.",
                std::invalid_argument);
 
-  auto const mr          = cudf::get_current_device_resource_ref();
+  auto const mr          = cudf::memory_resources{resource(), resource()};
   bool insertion_started = false;
   try {
     // Source writes and earlier source reads must precede this snapshot. A later source
@@ -89,10 +89,11 @@ void streaming_groupby::impl::do_merge(impl const& other, cuda::stream_ref strea
       }
       return other._agg_results->view();
     }();
-    auto const d_source = table_device_view::create(other_aggs_view, stream);
-    auto const d_target = mutable_table_device_view::create(_agg_results->mutable_view(), stream);
+    auto const d_source = table_device_view::create(other_aggs_view, stream, mr);
+    auto const d_target =
+      mutable_table_device_view::create(_agg_results->mutable_view(), stream, mr);
     thrust::for_each_n(
-      rmm::exec_policy_nosync(stream, mr),
+      rmm::exec_policy_nosync(stream, mr.get_temporary_mr()),
       cuda::counting_iterator<int64_t>(0),
       static_cast<int64_t>(other_distinct_keys) * source_partials_per_group * _agg_kinds.size(),
       merge_partial_aggs_fn{targets.data(),

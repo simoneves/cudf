@@ -222,7 +222,7 @@ streaming_groupby::impl::impl(host_span<size_type const> key_indices,
 
 void streaming_groupby::impl::initialize(table_view const& data, cuda::stream_ref stream)
 {
-  auto const mr = cudf::memory_resources{_mr, cudf::get_current_device_resource_ref()};
+  auto const mr = cudf::memory_resources{resource(), resource()};
 
   // Detect nested key columns (struct, list) for comparator template dispatch.
   std::vector<column_view> key_cols;
