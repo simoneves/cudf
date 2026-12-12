@@ -508,8 +508,15 @@ std::vector<size_type> batch_count_set_bits(host_span<bitmask_type const* const>
     std::any_of(bitmasks.begin(), bitmasks.end(), [](auto p) { return p != nullptr; });
   if (!has_bitmask) { return output; }
 
-  auto const tmp_mr     = mr.get_temporary_mr();
-  auto const d_bitmasks = cudf::detail::make_device_buffer_async(bitmasks, stream, tmp_mr);
+  auto const tmp_mr = mr.get_temporary_mr();
+  cuda::device_buffer<bitmask_type const*> d_bitmasks(stream, tmp_mr, num_bitmasks, cuda::no_init);
+  // This is a borrowed host pointer array, including on unified-memory hosts.
+  // State its copy direction explicitly rather than inferring pointer residency.
+  CUDF_CUDA_TRY(cudaMemcpyAsync(d_bitmasks.data(),
+                                bitmasks.data(),
+                                bitmasks.size_bytes(),
+                                cudaMemcpyHostToDevice,
+                                stream.get()));
   auto const num_words  = num_bitmask_words(num_bits_to_count);
   auto d_non_zero_count =
     cudf::detail::make_zeroed_device_buffer_async<size_type>(num_bitmasks, stream, tmp_mr);
